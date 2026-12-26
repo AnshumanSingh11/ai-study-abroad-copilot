@@ -1,14 +1,22 @@
 
 import csv
 import io
-from datetime import date
-from decimal import Decimal, InvalidOperation
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.catalog import University, Programme
+from app.services.catalog_validation import (
+    normalize_currency,
+    normalize_programme_url,
+    validate_amount_currency_pair,
+    validate_http_url,
+    validate_iso_date,
+    validate_non_negative_decimal,
+    validate_positive_int,
+)
 
 router = APIRouter(
     prefix="/api/catalog",
@@ -25,33 +33,20 @@ REQUIRED_COLUMNS = {
 }
 
 
-def parse_decimal(value):
-    if not value or not value.strip():
-        return None
-    try:
-        return Decimal(value.strip())
-    except InvalidOperation:
-        raise ValueError(f"Invalid numeric value: {value}")
+def parse_decimal(value, field_name="amount"):
+    return validate_non_negative_decimal(value, field_name)
 
 
-def parse_integer(value):
-    if not value or not value.strip():
-        return None
-    try:
-        return int(value.strip())
-    except ValueError:
-        raise ValueError(f"Invalid integer value: {value}")
+def parse_integer(value, field_name="integer"):
+    return validate_positive_int(value, field_name)
 
 
-def parse_date(value):
-    if not value or not value.strip():
-        return None
-    try:
-        return date.fromisoformat(value.strip())
-    except ValueError:
-        raise ValueError(
-            f"Invalid date: {value}. Use YYYY-MM-DD."
-        )
+def parse_date(value, field_name="date"):
+    return validate_iso_date(value, field_name)
+
+
+def validate_url(value, field_name: str, required: bool = False):
+    return validate_http_url(value, field_name=field_name, required=required)
 
 
 @router.post("/import-programmes-csv")
@@ -101,7 +96,9 @@ async def import_programmes_csv(
     imported = 0
     updated = 0
     skipped = 0
+    failed = 0
     errors = []
+    potential_duplicates = []
 
     try:
         for row_number, row in enumerate(reader, start=2):
@@ -129,11 +126,15 @@ async def import_programmes_csv(
                     degree_level,
                 ]):
                     skipped += 1
+                    failed += 1
                     errors.append(
                         f"Row {row_number}: Missing university, "
                         "country, programme name, or degree."
                     )
                     continue
+
+                if len(country_code) != 2:
+                    raise ValueError("Country code must contain two letters.")
 
                 university = db.query(University).filter(
                     University.name.ilike(university_name),
@@ -143,11 +144,47 @@ async def import_programmes_csv(
 
                 if not university:
                     skipped += 1
+                    failed += 1
                     errors.append(
                         f"Row {row_number}: University not found: "
                         f"{university_name} ({country_code})."
                     )
                     continue
+
+                official_program_url = validate_url(
+                    row.get("official_program_url"),
+                    "official_program_url",
+                    required=True,
+                )
+                source_url = validate_url(
+                    row.get("source_url"),
+                    "source_url",
+                    required=False,
+                )
+
+                tuition_amount = parse_decimal(
+                    row.get("tuition_amount", ""),
+                    "tuition_amount",
+                )
+                tuition_currency = normalize_currency(
+                    row.get("tuition_currency"),
+                    "tuition_currency",
+                )
+                validate_amount_currency_pair(tuition_amount, tuition_currency, "Tuition")
+
+                living_cost_amount = parse_decimal(
+                    row.get("estimated_living_cost_amount", ""),
+                    "estimated_living_cost_amount",
+                )
+                living_cost_currency = normalize_currency(
+                    row.get("living_cost_currency"),
+                    "living_cost_currency",
+                )
+                validate_amount_currency_pair(
+                    living_cost_amount,
+                    living_cost_currency,
+                    "Estimated living cost",
+                )
 
                 programme_data = {
                     "field_of_study": (
@@ -155,35 +192,29 @@ async def import_programmes_csv(
                     ).strip() or None,
 
                     "duration_months": parse_integer(
-                        row.get("duration_months", "")
+                        row.get("duration_months", ""),
+                        "duration_months",
                     ),
 
-                    "tuition_amount": parse_decimal(
-                        row.get("tuition_amount", "")
-                    ),
+                    "tuition_amount": tuition_amount,
 
-                    "tuition_currency": (
-                        row.get("tuition_currency") or ""
-                    ).strip().upper() or None,
+                    "tuition_currency": tuition_currency,
 
                     "tuition_period": (
                         row.get("tuition_period") or ""
                     ).strip() or None,
 
-                    "estimated_living_cost_amount": parse_decimal(
-                        row.get("estimated_living_cost_amount", "")
-                    ),
+                    "estimated_living_cost_amount": living_cost_amount,
 
-                    "living_cost_currency": (
-                        row.get("living_cost_currency") or ""
-                    ).strip().upper() or None,
+                    "living_cost_currency": living_cost_currency,
 
                     "living_cost_period": (
                         row.get("living_cost_period") or ""
                     ).strip() or None,
 
                     "minimum_gpa": parse_decimal(
-                        row.get("minimum_gpa", "")
+                        row.get("minimum_gpa", ""),
+                        "minimum_gpa",
                     ),
 
                     "academic_requirements": (
@@ -207,56 +238,69 @@ async def import_programmes_csv(
                     ).strip() or None,
 
                     "application_deadline": parse_date(
-                        row.get("application_deadline", "")
+                        row.get("application_deadline", ""),
+                        "application_deadline",
                     ),
 
-                    "official_program_url": (
-                        row.get("official_program_url") or ""
-                    ).strip(),
+                    "official_program_url": official_program_url,
 
-                    "source_url": (
-                        row.get("source_url") or ""
-                    ).strip() or None,
+                    "source_url": source_url,
 
                     "last_verified_at": parse_date(
-                        row.get("last_verified_at", "")
+                        row.get("last_verified_at", ""),
+                        "last_verified_at",
                     ),
 
                     "is_active": True,
                 }
 
-                # Avoid storing an amount without its currency.
-                if (
-                    programme_data["tuition_amount"] is not None
-                    and not programme_data["tuition_currency"]
-                ):
-                    raise ValueError(
-                        "Tuition amount requires a currency."
-                    )
+                with db.begin_nested():
+                    existing = db.query(Programme).filter(
+                        Programme.university_id == university.id,
+                        Programme.name.ilike(programme_name),
+                        Programme.degree_level.ilike(degree_level),
+                    ).first()
+                    match_reason = "matching_university_name_degree"
 
-                existing = db.query(Programme).filter(
-                    Programme.university_id == university.id,
-                    Programme.name.ilike(programme_name),
-                    Programme.degree_level.ilike(degree_level),
-                ).first()
+                    if not existing and official_program_url:
+                        normalised_url = normalize_programme_url(official_program_url)
+                        university_programmes = db.query(Programme).filter(
+                            Programme.university_id == university.id,
+                            Programme.official_program_url.isnot(None),
+                        ).all()
+                        for candidate in university_programmes:
+                            if normalize_programme_url(candidate.official_program_url) == normalised_url:
+                                existing = candidate
+                                match_reason = "exact_official_url_match"
+                                break
 
-                if existing:
-                    for key, value in programme_data.items():
-                        if value is not None and value != "":
-                            setattr(existing, key, value)  
-                    updated += 1
-                else:
-                    programme = Programme(
-                        university_id=university.id,
-                        name=programme_name,
-                        degree_level=degree_level,
-                        **programme_data,
-                    )
-                    db.add(programme)
-                    imported += 1
+                    if existing:
+                        for key, value in programme_data.items():
+                            if value is not None and value != "":
+                                setattr(existing, key, value)
+                        updated += 1
+                        potential_duplicates.append({
+                            "row": row_number,
+                            "programme_name": programme_name,
+                            "existing_programme_id": existing.id,
+                            "existing_programme_name": existing.name,
+                            "action": "updated_existing_preserving_populated_fields",
+                            "reason": match_reason,
+                        })
+                    else:
+                        programme = Programme(
+                            university_id=university.id,
+                            name=programme_name,
+                            degree_level=degree_level,
+                            **programme_data,
+                        )
+                        db.add(programme)
+                        db.flush()
+                        imported += 1
 
             except (ValueError, TypeError) as error:
                 skipped += 1
+                failed += 1
                 errors.append(
                     f"Row {row_number}: {str(error)}"
                 )
@@ -272,9 +316,20 @@ async def import_programmes_csv(
 
     return {
         "message": "Programme CSV import completed.",
+        "inserted_count": imported,
+        "updated_count": updated,
+        "skipped_count": 0,
+        "failed_count": failed,
         "programmes_imported": imported,
         "programmes_updated": updated,
         "rows_skipped": skipped,
         "errors": errors[:50],
+        "potential_duplicates": potential_duplicates,
+        "source_provenance": {
+            "filename": file.filename,
+            "importer": "/api/catalog/import-programmes-csv",
+            "imported_at": datetime.now(timezone.utc).isoformat(),
+            "data_target": "Named university programmes (separate from College Scorecard data)",
+        },
         "source": "Uploaded CSV",
     }

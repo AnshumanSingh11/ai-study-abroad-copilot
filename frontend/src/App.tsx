@@ -1,5 +1,6 @@
 
 import Recommendations from './pages/Recommendations'
+import Copilot from './pages/Copilot'
 import { useEffect, useMemo, useState } from 'react'
 
 import Universities from './pages/Universities'
@@ -83,30 +84,54 @@ function App() {
     useState<StudentProfile | null>(null)
 
   const [profileLoading, setProfileLoading] = useState(true)
+  const [profileError, setProfileError] = useState('')
 
   // Load the saved student profile when the application starts.
   useEffect(() => {
+    let active = true
+
     async function loadStudentProfile() {
       try {
         const profiles = await getProfiles()
 
+        if (!active) return
+
+        setProfileError('')
         if (profiles.length > 0) {
           setStudentProfile(profiles[profiles.length - 1])
+          setTasks(current =>
+            current.map(task =>
+              task.id === 1
+                ? { ...task, done: true }
+                : task
+            )
+          )
         }
       } catch (error) {
-        console.error('Unable to load student profile:', error)
+        if (!active) return
+        setProfileError(
+          error instanceof Error
+            ? error.message
+            : 'Unable to load student profile.'
+        )
       } finally {
-        setProfileLoading(false)
+        if (active) {
+          setProfileLoading(false)
+        }
       }
     }
 
     loadStudentProfile()
+
+    return () => {
+      active = false
+    }
   }, [])
 
-  // Mark the profile task complete when a profile exists.
-  useEffect(() => {
-    if (!studentProfile) return
-
+  // Receive profile updates from the Profile component.
+  const handleProfileSaved = (profile: StudentProfile) => {
+    setStudentProfile(profile)
+    setProfileError('')
     setTasks(current =>
       current.map(task =>
         task.id === 1
@@ -114,11 +139,6 @@ function App() {
           : task
       )
     )
-  }, [studentProfile])
-
-  // Receive profile updates from the Profile component.
-  const handleProfileSaved = (profile: StudentProfile) => {
-    setStudentProfile(profile)
   }
 
   const completed = tasks.filter(task => task.done).length
@@ -285,6 +305,20 @@ function App() {
           </div>
         </header>
 
+        {profileError && (
+          <div
+            className="secondary-card"
+            role="alert"
+            style={{
+              marginBottom: 18,
+              borderColor: '#774747',
+              color: '#ff947f',
+            }}
+          >
+            Unable to connect to the backend API: {profileError}
+          </div>
+        )}
+
         {activePage === 'Dashboard' ? (
           <div className="dashboard-grid">
             <section className="main-column">
@@ -364,42 +398,43 @@ function App() {
                         Explore universities that match your ambitions.
                       </p>
                     </div>
+                  </div>
 
-                    <div className="secondary-card">
-                      <div className="resume-row">
-                        <div
-                          style={{
-                            display: 'flex',
-                            gap: 12,
-                            alignItems: 'center',
-                          }}
-                        >
-                          <span className="profile-icon">
-                            <Sparkles size={19} />
-                          </span>
+                  <button
+                    className="icon-button"
+                    aria-label="Open University Discovery"
+                    onClick={() => changePage('College Search')}
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                </div>
+              </div>
 
-                          <div>
-                            <strong>AI Recommendations</strong>
-                            <p className="muted">
-                              Discover postgraduate programmes matched to your profile.
-                            </p>
-                          </div>
-                        </div>
+              <div className="secondary-card">
+                <div className="resume-row">
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: 12,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <span className="profile-icon">
+                      <Sparkles size={19} />
+                    </span>
 
-                        <button
-                          className="icon-button"
-                          onClick={() => changePage('My Recommendations')}
-                        >
-                          <ChevronRight size={16} />
-                        </button>
-
-                      </div>
+                    <div>
+                      <strong>AI Recommendations</strong>
+                      <p className="muted">
+                        Discover postgraduate programmes matched to your profile.
+                      </p>
                     </div>
                   </div>
 
                   <button
                     className="icon-button"
-                    onClick={() => changePage('College Search')}
+                    aria-label="Open AI Recommendations"
+                    onClick={() => changePage('My Recommendations')}
                   >
                     <ChevronRight size={16} />
                   </button>
@@ -628,6 +663,11 @@ function App() {
           <Profile onSaved={handleProfileSaved} />
         ) : activePage === 'College Search' ? (
           <Universities />
+        ) : activePage === 'AI Tools' ? (
+          <Copilot
+            profile={studentProfile}
+            onOpenProfile={() => changePage('My Profile')}
+          />
         ) : activePage === 'My Recommendations' ? (
           studentProfile ? (
             <Recommendations profileId={studentProfile.id} />

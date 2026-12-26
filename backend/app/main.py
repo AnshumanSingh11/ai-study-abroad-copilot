@@ -10,10 +10,13 @@ from app.routes.ai import router as ai_router
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.config import CORS_ORIGINS
 from app.database import engine, Base
 from app.models.catalog import University, Programme, FieldOfStudy
 from app.models.profile import StudentProfile
+from app.models.shortlist import ShortlistedProgramme
 from app.routes.profile import router as profile_router
+from app.routes.shortlist import router as shortlist_router
 
 # Create database tables
 Base.metadata.create_all(bind=engine)
@@ -26,10 +29,11 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Total-Count"],
 )
 
 
@@ -42,6 +46,7 @@ app.include_router(college_scorecard_router)
 app.include_router(field_of_study_import_router)
 app.include_router(academic_discovery_router)
 app.include_router(programme_import_router)
+app.include_router(shortlist_router)
 
 @app.get("/")
 def home():

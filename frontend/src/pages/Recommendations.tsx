@@ -1,6 +1,6 @@
 
 import ReactMarkdown from 'react-markdown'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   ArrowUpRight,
   BookOpen,
@@ -61,55 +61,6 @@ function formatDuration(months: number | null) {
 }
 
 // --------------------------------------------------
-// Programme deduplication
-// --------------------------------------------------
-
-function normaliseProgrammeName(value: string) {
-  return value
-    .toLowerCase()
-    .replace(/\bmaster of science\b/g, 'ms')
-    .replace(/\bin\b/g, '')
-    .replace(/\bcomputer science\b/g, 'cs')
-    .replace(/[^a-z0-9]/g, '')
-}
-
-function deduplicateRecommendations(
-  recommendations: ProgrammeRecommendation[]
-) {
-  const unique = new Map<string, ProgrammeRecommendation>()
-
-  recommendations.forEach(item => {
-    const key = `${item.university_id}-${normaliseProgrammeName(
-      item.programme
-    )}`
-
-    const existing = unique.get(key)
-
-    if (!existing) {
-      unique.set(key, item)
-      return
-    }
-
-    const completeness = (programme: ProgrammeRecommendation) =>
-      [
-        programme.academic_requirements,
-        programme.language_requirements,
-        programme.intake,
-        programme.application_deadline,
-        programme.tuition_amount,
-        programme.minimum_gpa,
-        programme.duration_months,
-      ].filter(value => value !== null).length
-
-    if (completeness(item) > completeness(existing)) {
-      unique.set(key, item)
-    }
-  })
-
-  return Array.from(unique.values())
-}
-
-// --------------------------------------------------
 // Profile fit assessment
 // --------------------------------------------------
 
@@ -119,6 +70,10 @@ function FitAssessment({
   programme: ProgrammeRecommendation
 }) {
   const overallAvailable = programme.overall_fit_score !== null
+  const relevance = programme.programme_relevance
+  const relevanceAvailable = relevance?.score !== null && relevance?.score !== undefined
+  const academic = programme.academic_eligibility_evidence
+  const financial = programme.financial_suitability
 
   const dimensions = [
     {
@@ -132,9 +87,9 @@ function FitAssessment({
       explanation: programme.score_breakdown.degree,
     },
     {
-      label: 'Academic compatibility',
-      score: programme.academic_fit_score,
-      explanation: programme.score_breakdown.academic,
+      label: 'Academic eligibility evidence',
+      score: academic?.academic_fit_score ?? programme.academic_fit_score,
+      explanation: academic?.explanation ?? programme.score_breakdown.academic,
     },
   ]
 
@@ -165,41 +120,63 @@ function FitAssessment({
         }}
       >
         <div>
-          <div className="eyebrow">PROFILE FIT ASSESSMENT</div>
+          <div className="eyebrow">PROFILE FIT &amp; RELEVANCE ASSESSMENT</div>
 
           <h3 style={{ margin: '9px 0 5px', fontSize: 17 }}>
-            {programme.fit_label}
+            {relevance?.label || programme.fit_label}
           </h3>
 
           <p className="muted" style={{ fontSize: 12 }}>
-            Based on the information currently available.
+            Not an admission prediction. Based strictly on available catalogue data.
           </p>
         </div>
 
-        <div
-          style={{
-            textAlign: 'center',
-            minWidth: 90,
-            padding: '10px 15px',
-            background: '#252529',
-            borderRadius: 10,
-          }}
-        >
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <div
             style={{
-              fontSize: 25,
-              fontWeight: 700,
-              color: overallAvailable
-                ? scoreColour(programme.overall_fit_score)
-                : '#99979e',
+              textAlign: 'center',
+              minWidth: 105,
+              padding: '10px 14px',
+              background: '#252529',
+              borderRadius: 10,
             }}
           >
-            {overallAvailable
-              ? `${programme.overall_fit_score}/100`
-              : 'N/A'}
+            <div
+              style={{
+                fontSize: 22,
+                fontWeight: 700,
+                color: relevanceAvailable
+                  ? scoreColour(relevance.score)
+                  : '#99979e',
+              }}
+            >
+              {relevanceAvailable ? `${relevance.score}/100` : 'N/A'}
+            </div>
+            <div className="eyebrow">RELEVANCE</div>
           </div>
 
-          <div className="eyebrow">OVERALL FIT</div>
+          <div
+            style={{
+              textAlign: 'center',
+              minWidth: 105,
+              padding: '10px 14px',
+              background: '#252529',
+              borderRadius: 10,
+            }}
+          >
+            <div
+              style={{
+                fontSize: 22,
+                fontWeight: 700,
+                color: overallAvailable
+                  ? scoreColour(programme.overall_fit_score)
+                  : '#99979e',
+              }}
+            >
+              {overallAvailable ? `${programme.overall_fit_score}/100` : 'N/A'}
+            </div>
+            <div className="eyebrow">OVERALL FIT</div>
+          </div>
         </div>
       </div>
 
@@ -256,6 +233,46 @@ function FitAssessment({
         ))}
       </div>
 
+      {financial && (
+        <div
+          style={{
+            marginTop: 14,
+            padding: 12,
+            background: '#252529',
+            borderRadius: 9,
+            fontSize: 12,
+            color: '#D1CFCD',
+            lineHeight: 1.6,
+          }}
+        >
+          <div className="eyebrow" style={{ marginBottom: 6 }}>
+            FINANCIAL COMPARISON STATUS
+          </div>
+          {financial.explanation}
+        </div>
+      )}
+
+      {programme.recommendation_reasons && programme.recommendation_reasons.length > 0 && (
+        <div style={{ marginTop: 14 }}>
+          <div className="eyebrow" style={{ marginBottom: 8 }}>
+            WHY THIS PROGRAMME WAS RECOMMENDED
+          </div>
+          <ul
+            style={{
+              margin: 0,
+              paddingLeft: 18,
+              fontSize: 12,
+              color: '#D1CFCD',
+              lineHeight: 1.65,
+            }}
+          >
+            {programme.recommendation_reasons.map(reason => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div style={{ marginTop: 17 }}>
         <div
           style={{
@@ -267,7 +284,10 @@ function FitAssessment({
           }}
         >
           <span style={{ color: '#B7B5B8' }}>
-            Assessment data coverage
+            Overall scoring criteria coverage
+            {programme.available_scoring_criteria?.length
+              ? ` (${programme.available_scoring_criteria.map(c => c.replace(/_/g, ' ')).join(', ')})`
+              : ''}
           </span>
 
           <strong style={{ color: '#F3F1F0' }}>
@@ -328,6 +348,37 @@ function FitAssessment({
         </span>
       </div>
 
+      {programme.missing_information && programme.missing_information.length > 0 && (
+        <div
+          style={{
+            marginTop: 13,
+            paddingTop: 12,
+            borderTop: '1px solid #414147',
+          }}
+        >
+          <div className="eyebrow" style={{ marginBottom: 8 }}>
+            MISSING INFORMATION TO VERIFY
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {programme.missing_information.map(item => (
+              <span
+                key={item}
+                style={{
+                  background: '#252529',
+                  border: '1px solid #414147',
+                  borderRadius: 6,
+                  padding: '4px 8px',
+                  fontSize: 11,
+                  color: '#B7B5B8',
+                }}
+              >
+                {item}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {!overallAvailable && (
         <p
           style={{
@@ -341,8 +392,8 @@ function FitAssessment({
         >
           An overall compatibility score is unavailable because
           the catalogue does not contain enough information to
-          assess all required dimensions. This does not mean
-          you are unsuitable for this programme.
+          assess all required dimensions (minimum 75% coverage).
+          This does not mean you are unsuitable for this programme.
         </p>
       )}
     </div>
@@ -414,7 +465,7 @@ function Recommendations({ profileId }: RecommendationsProps) {
   const [analysisLoading, setAnalysisLoading] = useState(false)
   const [analysisError, setAnalysisError] = useState('')
 
-  const loadRecommendations = async () => {
+  const loadRecommendations = useCallback(async () => {
     try {
       setLoading(true)
       setError('')
@@ -432,16 +483,39 @@ function Recommendations({ profileId }: RecommendationsProps) {
     } finally {
       setLoading(false)
     }
-  }
-
-  useEffect(() => {
-    loadRecommendations()
   }, [profileId])
 
-  const recommendations = useMemo(
-    () => deduplicateRecommendations(data?.recommendations || []),
-    [data]
-  )
+  useEffect(() => {
+    let active = true
+
+    getRecommendations(profileId)
+      .then(result => {
+        if (!active) return
+        setError('')
+        setAnalysis('')
+        setAnalysisError('')
+        setData(result)
+      })
+      .catch(err => {
+        if (!active) return
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load recommendations.'
+        )
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false)
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [profileId])
+
+  const recommendations = data?.recommendations || []
 
   const generateAnalysis = async () => {
     try {

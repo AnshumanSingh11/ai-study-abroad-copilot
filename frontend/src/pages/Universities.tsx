@@ -1,5 +1,5 @@
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import {
   Search,
@@ -21,29 +21,73 @@ import {
 } from 'lucide-react'
 
 import {
-  getDiscoveryProgrammes,
+  searchDiscoveryProgrammes,
   type DiscoveryProgramme,
 } from '../services/api'
 
+const PAGE_SIZE = 20
+
 function Universities() {
   const [programmes, setProgrammes] = useState<DiscoveryProgramme[]>([])
+  const [totalMatches, setTotalMatches] = useState(0)
+  const [totalProgrammes, setTotalProgrammes] = useState(0)
+  const [totalUniversities, setTotalUniversities] = useState(0)
+  const [countries, setCountries] = useState<string[]>([])
+  const [degrees, setDegrees] = useState<string[]>([])
+  const [currencies, setCurrencies] = useState<string[]>([])
+
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [countryFilter, setCountryFilter] = useState('All')
   const [degreeFilter, setDegreeFilter] = useState('All')
+  const [currencyFilter, setCurrencyFilter] = useState('All')
+  const [minTuition, setMinTuition] = useState('')
+  const [maxTuition, setMaxTuition] = useState('')
+  const [verifiedOnly, setVerifiedOnly] = useState(false)
+  const [page, setPage] = useState(0)
 
   const [selectedProgramme, setSelectedProgramme] =
     useState<DiscoveryProgramme | null>(null)
 
-  const loadProgrammes = async () => {
+  const parsedMinTuition = minTuition.trim() === '' ? undefined : Number(minTuition)
+  const parsedMaxTuition = maxTuition.trim() === '' ? undefined : Number(maxTuition)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search)
+      setPage(0)
+    }, 250)
+
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  const loadProgrammes = useCallback(async () => {
     setLoading(true)
     setError('')
 
     try {
-      const data = await getDiscoveryProgrammes()
-      setProgrammes(data)
+      const data = await searchDiscoveryProgrammes({
+        search: debouncedSearch,
+        country: countryFilter,
+        degree_level: degreeFilter,
+        tuition_currency: currencyFilter,
+        min_tuition: Number.isFinite(parsedMinTuition) ? parsedMinTuition : undefined,
+        max_tuition: Number.isFinite(parsedMaxTuition) ? parsedMaxTuition : undefined,
+        has_verified_requirements: verifiedOnly ? true : undefined,
+        skip: page * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      })
+
+      setProgrammes(data.items)
+      setTotalMatches(data.total)
+      setTotalProgrammes(data.total_programmes)
+      setTotalUniversities(data.total_universities)
+      setCountries(data.filters.countries)
+      setDegrees(data.filters.degree_levels)
+      setCurrencies(data.filters.currencies || [])
     } catch (err) {
       setError(
         err instanceof Error
@@ -53,11 +97,69 @@ function Universities() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [
+    debouncedSearch,
+    countryFilter,
+    degreeFilter,
+    currencyFilter,
+    parsedMinTuition,
+    parsedMaxTuition,
+    verifiedOnly,
+    page,
+  ])
 
   useEffect(() => {
-    loadProgrammes()
-  }, [])
+    let active = true
+
+    searchDiscoveryProgrammes({
+      search: debouncedSearch,
+      country: countryFilter,
+      degree_level: degreeFilter,
+      tuition_currency: currencyFilter,
+      min_tuition: Number.isFinite(parsedMinTuition) ? parsedMinTuition : undefined,
+      max_tuition: Number.isFinite(parsedMaxTuition) ? parsedMaxTuition : undefined,
+      has_verified_requirements: verifiedOnly ? true : undefined,
+      skip: page * PAGE_SIZE,
+      limit: PAGE_SIZE,
+    })
+      .then(data => {
+        if (!active) return
+        setError('')
+        setProgrammes(data.items)
+        setTotalMatches(data.total)
+        setTotalProgrammes(data.total_programmes)
+        setTotalUniversities(data.total_universities)
+        setCountries(data.filters.countries)
+        setDegrees(data.filters.degree_levels)
+        setCurrencies(data.filters.currencies || [])
+      })
+      .catch(err => {
+        if (!active) return
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load university catalogue'
+        )
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false)
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [
+    debouncedSearch,
+    countryFilter,
+    degreeFilter,
+    currencyFilter,
+    parsedMinTuition,
+    parsedMaxTuition,
+    verifiedOnly,
+    page,
+  ])
 
   // Close the details panel using the Escape key.
   useEffect(() => {
@@ -76,48 +178,8 @@ function Universities() {
     }
   }, [selectedProgramme])
 
-  const countries = useMemo(
-    () =>
-      [...new Set(programmes.map(p => p.university.country))]
-        .filter(Boolean)
-        .sort(),
-    [programmes]
-  )
-
-  const degrees = useMemo(
-    () =>
-      [...new Set(programmes.map(p => p.degree_level))]
-        .filter(Boolean)
-        .sort(),
-    [programmes]
-  )
-
-  const filteredProgrammes = useMemo(() => {
-    const query = search.trim().toLowerCase()
-
-    return programmes.filter(programme => {
-      const university = programme.university
-
-      const matchesSearch =
-        !query ||
-        programme.name.toLowerCase().includes(query) ||
-        (programme.field_of_study || '').toLowerCase().includes(query) ||
-        university.name.toLowerCase().includes(query) ||
-        university.country.toLowerCase().includes(query) ||
-        (university.city || '').toLowerCase().includes(query)
-
-      const matchesCountry =
-        countryFilter === 'All' ||
-        university.country === countryFilter
-
-      const matchesDegree =
-        degreeFilter === 'All' ||
-        programme.degree_level === degreeFilter
-
-      return matchesSearch && matchesCountry && matchesDegree
-    })
-  }, [programmes, search, countryFilter, degreeFilter])
-
+  const filteredProgrammes = programmes
+  const totalPages = Math.max(1, Math.ceil(totalMatches / PAGE_SIZE))
   const uniqueUniversities = new Set(
     filteredProgrammes.map(p => p.university.id)
   ).size
@@ -279,7 +341,7 @@ function Universities() {
               <div className="rounded-xl border border-[#38363d] bg-[#252529] p-5">
                 <BookOpen className="mb-3 text-[#ff947f]" />
                 <p className="text-2xl font-bold">
-                  {programmes.length}
+                  {totalProgrammes}
                 </p>
                 <p className="mt-1 text-xs text-[#99979e]">
                   Active programmes
@@ -289,7 +351,7 @@ function Universities() {
               <div className="rounded-xl border border-[#38363d] bg-[#252529] p-5">
                 <GraduationCap className="mb-3 text-[#ff947f]" />
                 <p className="text-2xl font-bold">
-                  {new Set(programmes.map(p => p.university.id)).size}
+                  {totalUniversities}
                 </p>
                 <p className="mt-1 text-xs text-[#99979e]">
                   Universities represented
@@ -333,7 +395,10 @@ function Universities() {
 
                 <select
                   value={countryFilter}
-                  onChange={event => setCountryFilter(event.target.value)}
+                  onChange={event => {
+                    setCountryFilter(event.target.value)
+                    setPage(0)
+                  }}
                   className="rounded-lg border border-[#45434a] bg-[#202024] px-3 py-3 text-sm text-white outline-none focus:border-[#ff947f]"
                 >
                   <option value="All">All countries</option>
@@ -346,7 +411,10 @@ function Universities() {
 
                 <select
                   value={degreeFilter}
-                  onChange={event => setDegreeFilter(event.target.value)}
+                  onChange={event => {
+                    setDegreeFilter(event.target.value)
+                    setPage(0)
+                  }}
                   className="rounded-lg border border-[#45434a] bg-[#202024] px-3 py-3 text-sm text-white outline-none focus:border-[#ff947f]"
                 >
                   <option value="All">All degree types</option>
@@ -359,16 +427,80 @@ function Universities() {
 
               </div>
 
+              <div className="mt-3 grid gap-3 md:grid-cols-4">
+                <select
+                  value={currencyFilter}
+                  onChange={event => {
+                    setCurrencyFilter(event.target.value)
+                    setPage(0)
+                  }}
+                  aria-label="Filter by tuition currency"
+                  className="rounded-lg border border-[#45434a] bg-[#202024] px-3 py-2.5 text-sm text-white outline-none focus:border-[#ff947f]"
+                >
+                  <option value="All">All currencies</option>
+                  {currencies.map(currency => (
+                    <option key={currency} value={currency}>
+                      {currency}
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  type="number"
+                  min="0"
+                  value={minTuition}
+                  onChange={event => {
+                    setMinTuition(event.target.value)
+                    setPage(0)
+                  }}
+                  placeholder="Min tuition"
+                  aria-label="Minimum tuition"
+                  className="rounded-lg border border-[#45434a] bg-[#202024] px-3 py-2.5 text-sm text-white outline-none placeholder:text-[#77747d] focus:border-[#ff947f]"
+                />
+
+                <input
+                  type="number"
+                  min="0"
+                  value={maxTuition}
+                  onChange={event => {
+                    setMaxTuition(event.target.value)
+                    setPage(0)
+                  }}
+                  placeholder="Max tuition"
+                  aria-label="Maximum tuition"
+                  className="rounded-lg border border-[#45434a] bg-[#202024] px-3 py-2.5 text-sm text-white outline-none placeholder:text-[#77747d] focus:border-[#ff947f]"
+                />
+
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[#45434a] bg-[#202024] px-3 py-2.5 text-xs text-[#d5d2d8]">
+                  <input
+                    type="checkbox"
+                    checked={verifiedOnly}
+                    onChange={event => {
+                      setVerifiedOnly(event.target.checked)
+                      setPage(0)
+                    }}
+                    className="accent-[#f15a24]"
+                  />
+                  Verified requirements only
+                </label>
+              </div>
+
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#99979e]">
                 <span>
-                  Showing {filteredProgrammes.length} programmes across {uniqueUniversities} universities
+                  Showing {filteredProgrammes.length} of {totalMatches} matching programmes ({uniqueUniversities} universities on this page)
                 </span>
 
                 <button
                   onClick={() => {
                     setSearch('')
+                    setDebouncedSearch('')
                     setCountryFilter('All')
                     setDegreeFilter('All')
+                    setCurrencyFilter('All')
+                    setMinTuition('')
+                    setMaxTuition('')
+                    setVerifiedOnly(false)
+                    setPage(0)
                   }}
                   className="text-[#ff947f] hover:underline"
                 >
@@ -521,6 +653,32 @@ function Universities() {
                   <p className="mt-2 text-sm text-[#99979e]">
                     Try changing your search or filters.
                   </p>
+                </div>
+              )}
+
+              {totalPages > 1 && (
+                <div className="mt-6 flex items-center justify-between rounded-xl border border-[#38363d] bg-[#252529] px-5 py-3 text-xs text-[#99979e]">
+                  <span>
+                    Page {page + 1} of {totalPages}
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setPage(current => Math.max(0, current - 1))}
+                      disabled={page === 0 || loading}
+                      className="rounded-lg border border-[#45434a] px-3 py-1.5 text-xs text-[#f3f1f0] transition hover:border-[#ff947f] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+
+                    <button
+                      onClick={() => setPage(current => Math.min(totalPages - 1, current + 1))}
+                      disabled={page + 1 >= totalPages || loading}
+                      className="rounded-lg border border-[#45434a] px-3 py-1.5 text-xs text-[#f3f1f0] transition hover:border-[#ff947f] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
